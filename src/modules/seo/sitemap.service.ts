@@ -1,7 +1,7 @@
 import { LOCALES } from "../../shared/localized.js";
 import { env } from "../../config/env.js";
 import { ProductModel } from "../catalog/product.model.js";
-import { CollectionModel } from "../catalog/collection.model.js";
+import { ExpertProfileModel } from "../expert/expert.model.js";
 import { LegalDocModel, PageModel } from "../content/content.model.js";
 
 export type SitemapAlternate = { hreflang: string; href: string };
@@ -21,9 +21,14 @@ const STATIC_ROUTES: { path: string; changefreq: SitemapEntry["changefreq"]; pri
   { path: "/about", changefreq: "monthly", priority: 0.6 },
   { path: "/shop", changefreq: "daily", priority: 0.9 },
   { path: "/consultancy", changefreq: "monthly", priority: 0.8 },
+  { path: "/pooja", changefreq: "weekly", priority: 0.8 },
+  { path: "/experts", changefreq: "weekly", priority: 0.8 },
+  { path: "/panchang", changefreq: "daily", priority: 0.8 },
   { path: "/gemstone-calculator", changefreq: "monthly", priority: 0.7 },
   { path: "/muhurat", changefreq: "weekly", priority: 0.7 },
   { path: "/kundali-milan", changefreq: "monthly", priority: 0.7 },
+  { path: "/mantra", changefreq: "daily", priority: 0.5 },
+  { path: "/vastu-tips", changefreq: "weekly", priority: 0.5 },
   { path: "/testimonials", changefreq: "monthly", priority: 0.5 },
   { path: "/contact", changefreq: "yearly", priority: 0.4 },
 ];
@@ -76,14 +81,13 @@ export async function buildSitemapEntries(baseUrl = env.SITE_URL): Promise<Sitem
     );
   }
 
-  const collections = await CollectionModel.find({ published: true }).select(
-    "slug updatedAt seo.noindex",
-  );
-  for (const c of collections) {
-    if (c.seo?.noindex) continue;
-    entries.push(
-      ...buildEntry(baseUrl, `/shop/collection/${c.slug}`, "weekly", 0.6, c.updatedAt ?? null),
-    );
+  // Collections are left out: the website has no /shop/collection/* page yet,
+  // so listing them would send crawlers to 404s.
+
+  // Approved experts only — the same rule the public directory uses.
+  const experts = await ExpertProfileModel.find({ status: "approved" }).select("slug updatedAt");
+  for (const x of experts) {
+    entries.push(...buildEntry(baseUrl, `/experts/${x.slug}`, "weekly", 0.6, x.updatedAt ?? null));
   }
 
   const legal = await LegalDocModel.find().select("slug updatedAt seo.noindex");

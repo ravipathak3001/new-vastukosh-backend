@@ -1154,6 +1154,15 @@ input MilanBirthInput {
   timezone: String!
 }
 
+"""Whether muhurat searches are free or paid."""
+type MuhurtaAccess {
+  """Rupees, for occasions without their own price."""
+  defaultPrice: Int
+
+  """On: each search is paid for first. Off: free for everyone."""
+  paid: Boolean
+}
+
 """A muhurta occasion with its on/off switch, for the admin panel."""
 type MuhurtaAdminEvent {
   about: LocalizedString
@@ -1163,6 +1172,20 @@ type MuhurtaAdminEvent {
   key: String
   name: LocalizedString
   people: MuhurtaPeople
+
+  """What a visitor pays now (0 while paid mode is off)."""
+  price: Int
+
+  """This occasion's own price in rupees; null = default price."""
+  priceOverride: Int
+}
+
+type MuhurtaAdminPurchase {
+  amount: Int
+  eventKey: String
+  paidAt: DateTime
+  purchaseNo: String
+  transactionId: String
 }
 
 """
@@ -1193,6 +1216,11 @@ type MuhurtaEvent {
   minAgeDays: Int
   name: LocalizedString
   people: MuhurtaPeople
+
+  """
+  Rupees for one search. 0 = free: call `muhurtaSearch`. Above 0: `startMuhurtaPurchase`, pay, then read `muhurtaPurchase`.
+  """
+  price: Int
 }
 
 enum MuhurtaGrade {
@@ -1207,6 +1235,28 @@ enum MuhurtaPeople {
   CHILD
   COUPLE
   SELF
+}
+
+"""
+One paid muhurat search. Keep `purchaseNo` + `accessToken` to reopen it.
+"""
+type MuhurtaPurchase {
+  accessToken: String
+
+  """Rupees."""
+  amount: Int
+
+  """Razorpay Checkout data while unpaid."""
+  clientData: JSON
+  currency: String
+  eventKey: String
+  purchaseNo: String
+
+  """The muhurat, once paid."""
+  result: MuhurtaSearch
+
+  """`pending_payment` or `paid`."""
+  status: String
 }
 
 type MuhurtaSearch {
@@ -1378,13 +1428,28 @@ type Mutation {
   setExpertStatus(id: ID!, note: String, status: ExpertStatus!): Expert
 
   """
+  Switch muhurat searches between free and paid, and set the default price (rupees).
+  """
+  setMuhurtaAccess(defaultPrice: Int!, paid: Boolean!): MuhurtaAccess
+
+  """
   Turn a muhurta occasion on or off for visitors. The rules themselves live in code.
   """
   setMuhurtaEventEnabled(enabled: Boolean!, key: String!): MuhurtaAdminEvent
+
+  """
+  Give an occasion its own price in rupees (0 keeps it free in paid mode), or null for the default.
+  """
+  setMuhurtaEventPrice(key: String!, price: Int): MuhurtaAdminEvent
   setMyAvailability(daysOff: [String!]!, windows: [ExpertAvailabilityWindowInput!]!): Expert
   setUserRoles(roles: [Role!]!, userId: ID!): User
   signup(input: SignupInput!): AuthPayload
   startDelivery(orderNo: String!): Order
+
+  """
+  Paid mode: freezes this search and opens a payment. Open Razorpay with `clientData`, then call `verifyMuhurtaPurchase`. The mock provider returns it already paid.
+  """
+  startMuhurtaPurchase(input: MuhurtaSearchInput!): MuhurtaPurchase
   submitContactForm(input: ContactInput!): MutationOk
   submitExpertReview(bookingNo: String!, comment: String, rating: Int!, token: String): ConsultationBooking
   subscribeNewsletter(email: String!, source: String): MutationOk
@@ -1420,6 +1485,7 @@ type Mutation {
   upsertTestimonial(input: TestimonialInput!): Testimonial
   verifyBookingPayment(bookingNo: String!, razorpayOrderId: String!, razorpayPaymentId: String!, razorpaySignature: String!, token: String): ConsultationBooking
   verifyEmail(token: String!): Boolean
+  verifyMuhurtaPurchase(purchaseNo: String!, razorpayOrderId: String!, razorpayPaymentId: String!, razorpaySignature: String!, token: String!): MuhurtaPurchase
   verifyOrder(orderNo: String!): Order
   verifyRazorpayPayment(anonId: String, orderNo: String!, razorpayOrderId: String!, razorpayPaymentId: String!, razorpaySignature: String!): Order
 }
@@ -2028,9 +2094,13 @@ type Query {
   adminMedia(folder: MediaFolder, kind: MediaKind, page: Int, pageSize: Int, search: String): AdminMediaPage!
   adminMediaAsset(id: ID!): MediaAsset
   adminMediaSettings: MediaSettings!
+  adminMuhurtaAccess: MuhurtaAccess
 
   """Every muhurta occasion with whether visitors can pick it."""
   adminMuhurtaEvents: [MuhurtaAdminEvent!]
+
+  """Paid muhurat searches, newest first."""
+  adminMuhurtaPurchases(limit: Int): [MuhurtaAdminPurchase!]
   adminNewsletterSubscribers(filter: AdminSubscriberFilterInput, page: Int, pageSize: Int): AdminSubscriberPage
   adminOrder(orderNo: String!): Order
   adminOrders(filter: AdminOrderFilter, page: Int, pageSize: Int, sort: AdminOrderSort): AdminOrderPage
@@ -2103,11 +2173,15 @@ type Query {
   legalDocs: [LegalDoc!]
   marketplaceSettings: MarketplaceSettings
   me: User
+  muhurtaAccess: MuhurtaAccess
 
   """
   Events a muhurta can be searched for. Occasions switched off in the admin are left out.
   """
   muhurtaEvents: [MuhurtaEvent!]
+
+  """A paid search and, once paid, its muhurat."""
+  muhurtaPurchase(purchaseNo: String!, token: String!): MuhurtaPurchase
 
   """
   Auspicious windows for an event at a place over a date range, personalised by birth nakshatra (Tara bala) and Moon sign (Chandra bala) — the person's, the child's, or both bride's and groom's for Vivah.

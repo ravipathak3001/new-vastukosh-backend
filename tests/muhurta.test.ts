@@ -216,3 +216,101 @@ describe("admin on/off switch", () => {
     expect(res.errors?.[0]?.extensions?.code).toBe("NOT_FOUND");
   });
 });
+
+describe("free / paid switch", () => {
+  const manager = () => ({ authorization: token(["muhurta.manage", "muhurta.view"]) });
+  const ACCESS = `mutation ($paid: Boolean!, $p: Int!) { setMuhurtaAccess(paid: $paid, defaultPrice: $p) { paid defaultPrice } }`;
+  const PRICE = `mutation ($key: String!, $price: Int) { setMuhurtaEventPrice(key: $key, price: $price) { key price priceOverride } }`;
+  const SEARCH = `query ($input: MuhurtaSearchInput!) { muhurtaSearch(input: $input) { from } }`;
+  const START = `mutation ($input: MuhurtaSearchInput!) { startMuhurtaPurchase(input: $input) { purchaseNo accessToken status amount clientData result { event { key } windows { start } } } }`;
+  const READ = `query ($no: String!, $t: String!) { muhurtaPurchase(purchaseNo: $no, token: $t) { status amount result { from to windows { start } } } }`;
+  const input = { event: "vehicle", from: FROM, days: 10, ...DELHI, ...BIRTH };
+  const price = async (key: string) =>
+    (await gql(`{ muhurtaEvents { key price } }`)).data.muhurtaEvents.find((e: { key: string }) => e.key === key)?.price;
+
+  afterAll(async () => {
+    await gql(ACCESS, { paid: false, p: 0 }, manager());
+  });
+
+  it("is free by default: price 0, search works, purchase refused", async () => {
+    expect((await gql(`{ muhurtaAccess { paid defaultPrice } }`)).data.muhurtaAccess).toEqual({ paid: false, defaultPrice: 0 });
+    expect(await price("vehicle")).toBe(0);
+    expect((await gql(SEARCH, { input })).data.muhurtaSearch.from).toBe(FROM);
+    const res = await gql(START, { input });
+    expect(res.errors?.[0]?.message).toMatch(/free/);
+  });
+
+  it("paid mode closes the free search and sells the exact search instead", async () => {
+    let res = await gql(ACCESS, { paid: true, p: 101 }, manager());
+    expect(res.data.setMuhurtaAccess).toEqual({ paid: true, defaultPrice: 101 });
+    // Per-occasion price, and 0 keeps one occasion free.
+    res = await gql(PRICE, { key: "vivah", price: 501 }, manager());
+    expect(res.data.setMuhurtaEventPrice).toEqual({ key: "vivah", price: 501, priceOverride: 501 });
+    await gql(PRICE, { key: "gold-jewellery", price: 0 }, manager());
+    expect(await price("vehicle")).toBe(101);
+    expect(await price("vivah")).toBe(501);
+    expect(await price("gold-jewellery")).toBe(0);
+
+    res = await gql(SEARCH, { input });
+    expect(res.errors?.[0]?.message).toMatch(/payment/);
+    expect((await gql(SEARCH, { input: { ...input, event: "gold-jewellery" } })).data.muhurtaSearch.from).toBe(FROM);
+
+    // The mock provider settles at once.
+    res = await gql(START, { input });
+    const p = res.data.startMuhurtaPurchase;
+    expect(p).toMatchObject({ status: "paid", amount: 101, result: { event: { key: "vehicle" } } });
+    expect(p.purchaseNo).toMatch(/^MH-/);
+
+    // Reopen with the token — same frozen search; a wrong token finds nothing.
+    res = await gql(READ, { no: p.purchaseNo, t: p.accessToken });
+    expect(res.data.muhurtaPurchase).toMatchObject({ status: "paid", amount: 101, result: { from: FROM } });
+    expect(res.data.muhurtaPurchase.result.windows.length).toBe(p.result.windows.length);
+    res = await gql(READ, { no: p.purchaseNo, t: "nope" });
+    expect(res.errors?.[0]?.extensions?.code).toBe("NOT_FOUND");
+
+    // Admin sees the sale.
+    res = await gql(`{ adminMuhurtaPurchases { purchaseNo amount eventKey } }`, {}, manager());
+    expect(res.data.adminMuhurtaPurchases).toContainEqual({ purchaseNo: p.purchaseNo, amount: 101, eventKey: "vehicle" });
+
+    await gql(PRICE, { key: "vivah", price: null }, manager());
+    await gql(PRICE, { key: "gold-jewellery", price: null }, manager());
+    expect(await price("vivah")).toBe(101);
+  });
+
+  it("never charges for a search that would fail", async () => {
+    await gql(ACCESS, { paid: true, p: 101 }, manager());
+    let res = await gql(START, { input: { ...input, birthTime: "25:99" } });
+    expect(res.errors?.[0]?.extensions?.code).toBe("BAD_INPUT");
+    res = await gql(START, { input: { ...input, days: 500 } });
+    expect(res.errors?.[0]?.extensions?.code).toBe("BAD_INPUT");
+    const { MuhurtaPurchaseModel } = await import("../src/modules/muhurta/muhurta.purchase.js");
+    expect(await MuhurtaPurchaseModel.countDocuments({ "input.birthTime": "25:99" })).toBe(0);
+  });
+
+  it("rejects a forged payment and keeps the result locked", async () => {
+    const { MuhurtaPurchaseModel } = await import("../src/modules/muhurta/muhurta.purchase.js");
+    await MuhurtaPurchaseModel.create({
+      purchaseNo: "MH-TEST0001", accessToken: "tok", eventKey: "vehicle",
+      input: { eventKey: "vehicle", from: FROM, days: 5, ...DELHI, ...BIRTH }, amount: 101,
+      payment: { provider: "razorpay", providerRef: "order_X" },
+    });
+    let res = await gql(READ, { no: "MH-TEST0001", t: "tok" });
+    expect(res.data.muhurtaPurchase).toMatchObject({ status: "pending_payment", result: null });
+    res = await gql(
+      `mutation { verifyMuhurtaPurchase(purchaseNo: "MH-TEST0001", token: "tok", razorpayOrderId: "order_X", razorpayPaymentId: "pay_1", razorpaySignature: "bad") { status } }`,
+    );
+    expect(res.errors?.[0]?.message).toMatch(/verification failed/);
+    // The webhook path still settles it.
+    const { markMuhurtaPurchasePaid } = await import("../src/modules/muhurta/muhurta.purchase.js");
+    expect(await markMuhurtaPurchasePaid("order_X", "pay_1")).toBe(true);
+    res = await gql(READ, { no: "MH-TEST0001", t: "tok" });
+    expect(res.data.muhurtaPurchase.status).toBe("paid");
+  });
+
+  it("only managers can change the switch or prices", async () => {
+    const viewer = { authorization: token(["muhurta.view"]) };
+    expect((await gql(ACCESS, { paid: true, p: 1 }, viewer)).errors?.[0]?.extensions?.code).toBe("FORBIDDEN");
+    expect((await gql(PRICE, { key: "vehicle", price: 1 }, viewer)).errors?.[0]?.extensions?.code).toBe("FORBIDDEN");
+    expect((await gql(ACCESS, { paid: true, p: -5 }, manager())).errors?.[0]?.extensions?.code).toBe("BAD_INPUT");
+  });
+});

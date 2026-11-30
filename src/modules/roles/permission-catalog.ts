@@ -60,8 +60,8 @@ export const PERMISSION_CATALOG = [
     label: "Edit daily mantras, Sanskrit verses, and shareable cards",
   },
 
-  { key: "muhurta.view", category: "Muhurat", label: "View which muhurat occasions are offered" },
-  { key: "muhurta.manage", category: "Muhurat", label: "Turn muhurat occasions on or off" },
+  { key: "muhurta.view", category: "Muhurat", label: "View muhurat occasions, prices and paid searches" },
+  { key: "muhurta.manage", category: "Muhurat", label: "Turn muhurat occasions on or off, set free or paid and prices" },
 
   { key: "media.view", category: "Media", label: "Browse the image library" },
   {

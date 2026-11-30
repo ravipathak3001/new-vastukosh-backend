@@ -8,6 +8,7 @@ import {
   markBookingPaid,
   syncBookingRefundStatus,
 } from "../consultation/consultation.service.js";
+import { isMuhurtaPurchase, markMuhurtaPurchasePaid } from "../muhurta/muhurta.purchase.js";
 
 export const paymentRouter = Router();
 
@@ -33,14 +34,16 @@ paymentRouter.post(
     }
 
     if (result.kind === "payment") {
-      // The gateway order id belongs to either a consultation/pooja booking
-      // or a shop order — bookings are checked first, then orders.
+      // The gateway order id belongs to a consultation/pooja booking, a paid
+      // muhurat search or a shop order.
       if (result.event === "captured") {
         const isBooking = await markBookingPaid(result.providerRef, result.paymentId);
-        if (!isBooking) await markOrderPaid(result.providerRef, result.paymentId);
+        const isMuhurat = !isBooking && (await markMuhurtaPurchasePaid(result.providerRef, result.paymentId));
+        if (!isBooking && !isMuhurat) await markOrderPaid(result.providerRef, result.paymentId);
       } else {
         const isBooking = await markBookingFailed(result.providerRef);
-        if (!isBooking) await markOrderFailed(result.providerRef);
+        const isMuhurat = !isBooking && (await isMuhurtaPurchase(result.providerRef));
+        if (!isBooking && !isMuhurat) await markOrderFailed(result.providerRef);
       }
     } else {
       // A refund can belong to a direct order refund, a return's refund or a

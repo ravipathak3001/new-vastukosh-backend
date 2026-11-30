@@ -1,13 +1,27 @@
 import { builder } from "../../graphql/builder.js";
 import { LocalizedStringRef } from "../../graphql/common.js";
 import { badInput } from "../../shared/errors.js";
-import { disabledMuhurtaEvents, setMuhurtaEventEnabled } from "./muhurta.settings.js";
+import {
+  muhurtaSettings,
+  priceFor,
+  setMuhurtaAccess,
+  setMuhurtaEventEnabled,
+  setMuhurtaEventPrice,
+} from "./muhurta.settings.js";
+import {
+  getMuhurtaPurchase,
+  listMuhurtaPurchases,
+  startMuhurtaPurchase,
+  verifyMuhurtaPurchase,
+  type MuhurtaPurchaseView,
+} from "./muhurta.purchase.js";
 import {
   listMuhurtaEvents,
   MAX_RANGE_DAYS,
   searchMuhurta,
   type MuhurtaBlackoutView,
   type MuhurtaEventView,
+  type MuhurtaSearchArgs,
   type MuhurtaSearchView,
   type MuhurtaWindowView,
 } from "./muhurta.service.js";
@@ -17,7 +31,8 @@ const MuhurtaPeopleEnum = builder.enumType("MuhurtaPeople", {
   values: { SELF: { value: "self" }, CHILD: { value: "child" }, COUPLE: { value: "couple" } } as const,
 });
 
-const MuhurtaEventRef = builder.objectRef<MuhurtaEventView>("MuhurtaEvent").implement({
+type PricedEvent = MuhurtaEventView & { price?: number };
+const MuhurtaEventRef = builder.objectRef<PricedEvent>("MuhurtaEvent").implement({
   description: "Something people pick a muhurta for: Griha Pravesh, a new vehicle, a business opening…",
   fields: (t) => ({
     key: t.exposeString("key", { description: "Stable id, e.g. `griha-pravesh`, `vehicle`." }),
@@ -26,6 +41,10 @@ const MuhurtaEventRef = builder.objectRef<MuhurtaEventView>("MuhurtaEvent").impl
     daytimeOnly: t.exposeBoolean("daytimeOnly", { description: "Windows are only between sunrise and sunset." }),
     people: t.field({ type: MuhurtaPeopleEnum, resolve: (e) => e.people }),
     minAgeDays: t.exposeInt("minAgeDays", { nullable: true, description: "Child ceremonies: earliest age in days." }),
+    price: t.int({
+      resolve: (e) => e.price ?? 0,
+      description: "Rupees for one search. 0 = free: call `muhurtaSearch`. Above 0: `startMuhurtaPurchase`, pay, then read `muhurtaPurchase`.",
+    }),
   }),
 });
 
@@ -86,7 +105,7 @@ const MuhurtaSearchRef = builder.objectRef<MuhurtaSearchView>("MuhurtaSearch").i
   }),
 });
 
-type AdminEvent = MuhurtaEventView & { enabled: boolean };
+type AdminEvent = MuhurtaEventView & { enabled: boolean; priceOverride: number | null; price: number };
 const MuhurtaAdminEventRef = builder.objectRef<AdminEvent>("MuhurtaAdminEvent").implement({
   description: "A muhurta occasion with its on/off switch, for the admin panel.",
   fields: (t) => ({
@@ -95,13 +114,54 @@ const MuhurtaAdminEventRef = builder.objectRef<AdminEvent>("MuhurtaAdminEvent").
     about: t.field({ type: LocalizedStringRef, resolve: (e) => e.about }),
     people: t.field({ type: MuhurtaPeopleEnum, resolve: (e) => e.people }),
     enabled: t.exposeBoolean("enabled", { description: "Shown to visitors on the website and app." }),
+    priceOverride: t.exposeInt("priceOverride", { nullable: true, description: "This occasion's own price in rupees; null = default price." }),
+    price: t.exposeInt("price", { description: "What a visitor pays now (0 while paid mode is off)." }),
   }),
 });
 
 async function adminEvents(): Promise<AdminEvent[]> {
-  const disabled = await disabledMuhurtaEvents();
-  return listMuhurtaEvents().map((e) => ({ ...e, enabled: !disabled.has(e.key) }));
+  const s = await muhurtaSettings();
+  return listMuhurtaEvents().map((e) => ({
+    ...e,
+    enabled: !s.disabled.has(e.key),
+    priceOverride: s.prices.get(e.key) ?? null,
+    price: priceFor(s, e.key),
+  }));
 }
+
+type AccessView = { paid: boolean; defaultPrice: number };
+const MuhurtaAccessRef = builder.objectRef<AccessView>("MuhurtaAccess").implement({
+  description: "Whether muhurat searches are free or paid.",
+  fields: (t) => ({
+    paid: t.exposeBoolean("paid", { description: "On: each search is paid for first. Off: free for everyone." }),
+    defaultPrice: t.exposeInt("defaultPrice", { description: "Rupees, for occasions without their own price." }),
+  }),
+});
+
+const MuhurtaPurchaseRef = builder.objectRef<MuhurtaPurchaseView>("MuhurtaPurchase").implement({
+  description: "One paid muhurat search. Keep `purchaseNo` + `accessToken` to reopen it.",
+  fields: (t) => ({
+    purchaseNo: t.exposeString("purchaseNo"),
+    accessToken: t.exposeString("accessToken"),
+    status: t.exposeString("status", { description: "`pending_payment` or `paid`." }),
+    amount: t.exposeInt("amount", { description: "Rupees." }),
+    currency: t.exposeString("currency"),
+    eventKey: t.exposeString("eventKey"),
+    clientData: t.field({ type: "JSON", resolve: (p) => p.clientData, description: "Razorpay Checkout data while unpaid." }),
+    result: t.field({ type: MuhurtaSearchRef, nullable: true, resolve: (p) => p.result, description: "The muhurat, once paid." }),
+  }),
+});
+
+type AdminPurchase = { purchaseNo: string; eventKey: string; amount: number; paidAt: Date | null; transactionId: string };
+const MuhurtaAdminPurchaseRef = builder.objectRef<AdminPurchase>("MuhurtaAdminPurchase").implement({
+  fields: (t) => ({
+    purchaseNo: t.exposeString("purchaseNo"),
+    eventKey: t.exposeString("eventKey"),
+    amount: t.exposeInt("amount"),
+    paidAt: t.field({ type: "DateTime", nullable: true, resolve: (p) => p.paidAt }),
+    transactionId: t.exposeString("transactionId"),
+  }),
+});
 
 const MuhurtaSearchInput = builder.inputType("MuhurtaSearchInput", {
   fields: (t) => ({
@@ -124,15 +184,72 @@ const MuhurtaSearchInput = builder.inputType("MuhurtaSearchInput", {
   }),
 });
 
+type SearchInput = typeof MuhurtaSearchInput.$inferInput;
+const toArgs = (input: SearchInput): MuhurtaSearchArgs => ({
+  eventKey: input.event,
+  from: input.from,
+  days: input.days,
+  latitude: input.latitude,
+  longitude: input.longitude,
+  timezone: input.timezone,
+  birthDate: input.birthDate,
+  birthTime: input.birthTime,
+  birthLatitude: input.birthLatitude,
+  birthLongitude: input.birthLongitude,
+  birthTimezone: input.birthTimezone,
+  partnerBirthDate: input.partnerBirthDate,
+  partnerBirthTime: input.partnerBirthTime,
+  partnerBirthLatitude: input.partnerBirthLatitude,
+  partnerBirthLongitude: input.partnerBirthLongitude,
+  partnerBirthTimezone: input.partnerBirthTimezone,
+});
+
 export function registerMuhurtaModule() {
   builder.queryFields((t) => ({
     muhurtaEvents: t.field({
       type: [MuhurtaEventRef],
       description: "Events a muhurta can be searched for. Occasions switched off in the admin are left out.",
       resolve: async () => {
-        const disabled = await disabledMuhurtaEvents();
-        return listMuhurtaEvents().filter((e) => !disabled.has(e.key));
+        const s = await muhurtaSettings();
+        return listMuhurtaEvents()
+          .filter((e) => !s.disabled.has(e.key))
+          .map((e) => ({ ...e, price: priceFor(s, e.key) }));
       },
+    }),
+    muhurtaAccess: t.field({
+      type: MuhurtaAccessRef,
+      resolve: async () => {
+        const s = await muhurtaSettings();
+        return { paid: s.paid, defaultPrice: s.defaultPrice };
+      },
+    }),
+    muhurtaPurchase: t.field({
+      type: MuhurtaPurchaseRef,
+      description: "A paid search and, once paid, its muhurat.",
+      args: { purchaseNo: t.arg.string({ required: true }), token: t.arg.string({ required: true }) },
+      resolve: (_p, { purchaseNo, token }) => getMuhurtaPurchase(purchaseNo, token),
+    }),
+    adminMuhurtaAccess: t.field({
+      type: MuhurtaAccessRef,
+      authScopes: { permission: "muhurta.view" },
+      resolve: async () => {
+        const s = await muhurtaSettings();
+        return { paid: s.paid, defaultPrice: s.defaultPrice };
+      },
+    }),
+    adminMuhurtaPurchases: t.field({
+      type: [MuhurtaAdminPurchaseRef],
+      authScopes: { permission: "muhurta.view" },
+      description: "Paid muhurat searches, newest first.",
+      args: { limit: t.arg.int({ required: false }) },
+      resolve: async (_p, { limit }) =>
+        (await listMuhurtaPurchases(limit ?? 50)).map((p) => ({
+          purchaseNo: p.purchaseNo,
+          eventKey: p.eventKey,
+          amount: p.amount,
+          paidAt: p.payment?.paidAt ?? null,
+          transactionId: p.payment?.transactionId ?? "",
+        })),
     }),
     muhurtaSearch: t.field({
       type: MuhurtaSearchRef,
@@ -140,25 +257,11 @@ export function registerMuhurtaModule() {
         "Auspicious windows for an event at a place over a date range, personalised by birth nakshatra (Tara bala) and Moon sign (Chandra bala) — the person's, the child's, or both bride's and groom's for Vivah.",
       args: { input: t.arg({ type: MuhurtaSearchInput, required: true }) },
       resolve: async (_parent, { input }) => {
-        if ((await disabledMuhurtaEvents()).has(input.event)) throw badInput("This occasion is not available right now");
-        return searchMuhurta({
-          eventKey: input.event,
-          from: input.from,
-          days: input.days,
-          latitude: input.latitude,
-          longitude: input.longitude,
-          timezone: input.timezone,
-          birthDate: input.birthDate,
-          birthTime: input.birthTime,
-          birthLatitude: input.birthLatitude,
-          birthLongitude: input.birthLongitude,
-          birthTimezone: input.birthTimezone,
-          partnerBirthDate: input.partnerBirthDate,
-          partnerBirthTime: input.partnerBirthTime,
-          partnerBirthLatitude: input.partnerBirthLatitude,
-          partnerBirthLongitude: input.partnerBirthLongitude,
-          partnerBirthTimezone: input.partnerBirthTimezone,
-        });
+        const s = await muhurtaSettings();
+        if (s.disabled.has(input.event)) throw badInput("This occasion is not available right now");
+        // Paid mode: the free search is closed; results come from a paid `muhurtaPurchase`.
+        if (priceFor(s, input.event) > 0) throw badInput("This muhurat needs payment first");
+        return searchMuhurta(toArgs(input));
       },
     }),
     adminMuhurtaEvents: t.field({
@@ -170,6 +273,46 @@ export function registerMuhurtaModule() {
   }));
 
   builder.mutationFields((t) => ({
+    startMuhurtaPurchase: t.field({
+      type: MuhurtaPurchaseRef,
+      description:
+        "Paid mode: freezes this search and opens a payment. Open Razorpay with `clientData`, then call `verifyMuhurtaPurchase`. The mock provider returns it already paid.",
+      args: { input: t.arg({ type: MuhurtaSearchInput, required: true }) },
+      resolve: (_p, { input }, ctx) => startMuhurtaPurchase(toArgs(input), ctx.user?.id),
+    }),
+    verifyMuhurtaPurchase: t.field({
+      type: MuhurtaPurchaseRef,
+      args: {
+        purchaseNo: t.arg.string({ required: true }),
+        token: t.arg.string({ required: true }),
+        razorpayOrderId: t.arg.string({ required: true }),
+        razorpayPaymentId: t.arg.string({ required: true }),
+        razorpaySignature: t.arg.string({ required: true }),
+      },
+      resolve: (_p, a) =>
+        verifyMuhurtaPurchase(a.purchaseNo, a.token, a.razorpayOrderId, a.razorpayPaymentId, a.razorpaySignature),
+    }),
+    setMuhurtaAccess: t.field({
+      type: MuhurtaAccessRef,
+      authScopes: { permission: "muhurta.manage" },
+      description: "Switch muhurat searches between free and paid, and set the default price (rupees).",
+      args: { paid: t.arg.boolean({ required: true }), defaultPrice: t.arg.int({ required: true }) },
+      resolve: async (_p, { paid, defaultPrice }) => {
+        await setMuhurtaAccess(paid, defaultPrice);
+        const s = await muhurtaSettings();
+        return { paid: s.paid, defaultPrice: s.defaultPrice };
+      },
+    }),
+    setMuhurtaEventPrice: t.field({
+      type: MuhurtaAdminEventRef,
+      authScopes: { permission: "muhurta.manage" },
+      description: "Give an occasion its own price in rupees (0 keeps it free in paid mode), or null for the default.",
+      args: { key: t.arg.string({ required: true }), price: t.arg.int({ required: false }) },
+      resolve: async (_p, { key, price }) => {
+        await setMuhurtaEventPrice(key, price ?? null);
+        return (await adminEvents()).find((e) => e.key === key)!;
+      },
+    }),
     setMuhurtaEventEnabled: t.field({
       type: MuhurtaAdminEventRef,
       authScopes: { permission: "muhurta.manage" },
