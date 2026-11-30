@@ -787,6 +787,65 @@ enum GemstoneRecommendationTier {
 }
 
 """
+Ashtakoota Guna Milan for a bride and groom, with doshas and Manglik status.
+"""
+type GunaMilan {
+  bride: GunaMilanPerson
+  doshas: [GunaMilanDosha!]
+  groom: GunaMilanPerson
+  kootas: [GunaMilanKoota!]
+  manglikCompatible: Boolean
+  manglikNote: LocalizedString
+  maxTotal: Float
+  total: Float
+  verdict: GunaMilanVerdict
+}
+
+type GunaMilanDosha {
+  """Present but cancelled by a classical exception."""
+  cancelled: Boolean
+
+  """nadi, bhakoot or gana."""
+  key: String
+  name: LocalizedString
+  note: LocalizedString
+  present: Boolean
+}
+
+"""One of the eight kootas of Ashtakoota matching."""
+type GunaMilanKoota {
+  about: LocalizedString
+
+  """The bride's attribute for this koota."""
+  bride: LocalizedString
+  groom: LocalizedString
+
+  """varna, vashya, tara, yoni, grahaMaitri, gana, bhakoot or nadi."""
+  key: String
+  max: Float
+  name: LocalizedString
+  score: Float
+}
+
+type GunaMilanPerson {
+  lagna: LocalizedString
+  manglik: ManglikStatus
+  nakshatra: LocalizedString
+  pada: Int
+
+  """Moon sign."""
+  rashi: LocalizedString
+}
+
+"""33+ excellent, 25–32 good, 18–24 average, below 18 not recommended."""
+enum GunaMilanVerdict {
+  AVERAGE
+  EXCELLENT
+  GOOD
+  NOT_RECOMMENDED
+}
+
+"""
 The `JSON` scalar type represents JSON values as specified by [ECMA-404](http://www.ecma-international.org/publications/files/ECMA-ST/ECMA-404.pdf).
 """
 scalar JSON
@@ -1018,6 +1077,24 @@ input LoginInput {
   password: String!
 }
 
+"""
+FULL: Mars in house 1, 2, 4, 7, 8 or 12 from the lagna. PARTIAL: only from the Moon.
+"""
+enum ManglikLevel {
+  FULL
+  NONE
+  PARTIAL
+}
+
+type ManglikStatus {
+  houseFromLagna: Int
+  houseFromMoon: Int
+  level: ManglikLevel
+
+  """Mars in its own or exalted sign softens the dosha."""
+  mitigated: Boolean
+}
+
 type MarketplaceSettings {
   commissionPct: Float
   minPayout: Float
@@ -1064,6 +1141,170 @@ type MediaUsage {
   kind: String!
   label: String!
   ref: String!
+}
+
+input MilanBirthInput {
+  """yyyy-mm-dd"""
+  date: String!
+  latitude: Float!
+  longitude: Float!
+
+  """HH:MM, 24-hour, in `timezone`."""
+  time: String!
+  timezone: String!
+}
+
+"""A muhurta occasion with its on/off switch, for the admin panel."""
+type MuhurtaAdminEvent {
+  about: LocalizedString
+
+  """Shown to visitors on the website and app."""
+  enabled: Boolean
+  key: String
+  name: LocalizedString
+  people: MuhurtaPeople
+}
+
+"""
+A season in the range when the event is not done at all, e.g. Kharmas or Guru Asta.
+"""
+type MuhurtaBlackout {
+  """yyyy-mm-dd"""
+  from: String
+  name: LocalizedString
+
+  """yyyy-mm-dd, inclusive"""
+  to: String
+}
+
+"""
+Something people pick a muhurta for: Griha Pravesh, a new vehicle, a business opening…
+"""
+type MuhurtaEvent {
+  about: LocalizedString
+
+  """Windows are only between sunrise and sunset."""
+  daytimeOnly: Boolean
+
+  """Stable id, e.g. `griha-pravesh`, `vehicle`."""
+  key: String
+
+  """Child ceremonies: earliest age in days."""
+  minAgeDays: Int
+  name: LocalizedString
+  people: MuhurtaPeople
+}
+
+enum MuhurtaGrade {
+  BEST
+  GOOD
+}
+
+"""
+Whose birth details the search needs: the person (SELF), a child (CHILD) or bride and groom (COUPLE).
+"""
+enum MuhurtaPeople {
+  CHILD
+  COUPLE
+  SELF
+}
+
+type MuhurtaSearch {
+  birthNakshatra: LocalizedString
+
+  """Birth Moon sign."""
+  birthRashi: LocalizedString
+  blackouts: [MuhurtaBlackout!]
+
+  """
+  Child ceremonies: the first date the child reaches the traditional age, when that is after `from`.
+  """
+  earliestDate: String
+  event: MuhurtaEvent
+  from: String
+
+  """Vivah: the groom's."""
+  partnerNakshatra: LocalizedString
+
+  """Vivah: the groom's Moon sign."""
+  partnerRashi: LocalizedString
+  timezone: String
+  to: String
+
+  """In time order. Past windows are left out."""
+  windows: [MuhurtaWindow!]
+}
+
+input MuhurtaSearchInput {
+  """yyyy-mm-dd"""
+  birthDate: String!
+  birthLatitude: Float!
+  birthLongitude: Float!
+
+  """HH:MM, 24-hour, in `birthTimezone`."""
+  birthTime: String!
+  birthTimezone: String!
+
+  """How many days to search, 1–92. Default 30."""
+  days: Int
+
+  """A `MuhurtaEvent.key`."""
+  event: String!
+
+  """First day, yyyy-mm-dd. Default today in `timezone`."""
+  from: String
+
+  """Where the event happens."""
+  latitude: Float!
+  longitude: Float!
+
+  """
+  Vivah only (required there): the groom. The birth* fields are the bride.
+  """
+  partnerBirthDate: String
+  partnerBirthLatitude: Float
+  partnerBirthLongitude: Float
+  partnerBirthTime: String
+  partnerBirthTimezone: String
+
+  """IANA timezone of the event place."""
+  timezone: String!
+}
+
+"""
+One auspicious window. Rahu Kaal, Yamaganda and Gulika are already cut out.
+"""
+type MuhurtaWindow {
+  """
+  Not disqualifying but worth knowing, e.g. weak Guru bala for the bride. A window with cautions is never BEST.
+  """
+  cautions: [LocalizedString!]
+
+  """House of the Moon from the birth Moon sign, 1–12."""
+  chandraHouse: Int
+
+  """
+  The day (sunrise to next sunrise) the window belongs to, yyyy-mm-dd. A window after midnight still belongs to the previous date.
+  """
+  date: String
+  end: DateTime
+  grade: MuhurtaGrade
+  lagna: LocalizedString
+  nakshatra: LocalizedString
+  paksha: LocalizedString
+
+  """Why this window is good, one line each."""
+  reasons: [LocalizedString!]
+
+  """50–100; higher is better. Use for sorting."""
+  score: Int
+  start: DateTime
+
+  """Tara bala from the birth nakshatra."""
+  tara: LocalizedString
+  tithi: LocalizedString
+  vara: LocalizedString
+  yoga: LocalizedString
 }
 
 type Mutation {
@@ -1135,6 +1376,11 @@ type Mutation {
   setExpertCommission(commissionPct: Float, id: ID!): Expert
   setExpertReviewHidden(hidden: Boolean!, id: ID!): ExpertReview
   setExpertStatus(id: ID!, note: String, status: ExpertStatus!): Expert
+
+  """
+  Turn a muhurta occasion on or off for visitors. The rules themselves live in code.
+  """
+  setMuhurtaEventEnabled(enabled: Boolean!, key: String!): MuhurtaAdminEvent
   setMyAvailability(daysOff: [String!]!, windows: [ExpertAvailabilityWindowInput!]!): Expert
   setUserRoles(roles: [Role!]!, userId: ID!): User
   signup(input: SignupInput!): AuthPayload
@@ -1782,6 +2028,9 @@ type Query {
   adminMedia(folder: MediaFolder, kind: MediaKind, page: Int, pageSize: Int, search: String): AdminMediaPage!
   adminMediaAsset(id: ID!): MediaAsset
   adminMediaSettings: MediaSettings!
+
+  """Every muhurta occasion with whether visitors can pick it."""
+  adminMuhurtaEvents: [MuhurtaAdminEvent!]
   adminNewsletterSubscribers(filter: AdminSubscriberFilterInput, page: Int, pageSize: Int): AdminSubscriberPage
   adminOrder(orderNo: String!): Order
   adminOrders(filter: AdminOrderFilter, page: Int, pageSize: Int, sort: AdminOrderSort): AdminOrderPage
@@ -1822,6 +2071,11 @@ type Query {
   featuredProducts(limit: Int): [Product!]
 
   """
+  Kundali matching (Ashtakoota Guna Milan, out of 36) for a bride and groom from their birth details.
+  """
+  gunaMilan(bride: MilanBirthInput!, groom: MilanBirthInput!): GunaMilan
+
+  """
   Compute a birth chart and its current Mahādaśā, work out which grahas (and their gemstones) are functionally benefic for the Lagna vs. functionally malefic, and flag when the Mahādaśā lord itself is functionally malefic — in which case an astrologer consultation is recommended over a gemstone match.
   """
   kundaliRecommendation(
@@ -1849,6 +2103,16 @@ type Query {
   legalDocs: [LegalDoc!]
   marketplaceSettings: MarketplaceSettings
   me: User
+
+  """
+  Events a muhurta can be searched for. Occasions switched off in the admin are left out.
+  """
+  muhurtaEvents: [MuhurtaEvent!]
+
+  """
+  Auspicious windows for an event at a place over a date range, personalised by birth nakshatra (Tara bala) and Moon sign (Chandra bala) — the person's, the child's, or both bride's and groom's for Vivah.
+  """
+  muhurtaSearch(input: MuhurtaSearchInput!): MuhurtaSearch
   myBookings: [ConsultationBooking!]
   myExpertBookings(scope: ExpertBookingScope!): [ConsultationBooking!]
   myExpertDashboard: ExpertDashboard
