@@ -66,6 +66,8 @@ const userSchema = new Schema(
     /** Storage-provider key + provider for `avatarUrl`, so a replaced picture's file can be deleted. */
     avatarKey: { type: String, default: "" },
     avatarStorage: { type: String, default: "" },
+    /** Admin accounts: OTP sign-in is blocked while set (access paused by a super admin). */
+    adminDisabledAt: { type: Date, default: null },
   },
   { timestamps: true },
 );
@@ -89,6 +91,12 @@ const refreshTokenSchema = new Schema(
     expiresAt: { type: Date, required: true },
     revokedAt: { type: Date, default: null },
     replacedByHash: { type: String, default: null },
+    /**
+     * Set when the session began with the admin panel's email OTP. Only such
+     * sessions carry admin roles/permissions in their access tokens — a plain
+     * password or Google sign-in by an admin gets a customer-level token.
+     */
+    adminMfa: { type: Boolean, default: false },
   },
   { timestamps: true },
 );

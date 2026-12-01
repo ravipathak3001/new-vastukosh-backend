@@ -89,7 +89,11 @@ export const PERMISSION_CATALOG = [
   { key: "users.view", category: "Users", label: "View customer and admin accounts" },
   { key: "users.manage", category: "Users", label: "Grant or revoke admin-panel access" },
 
-  { key: "roles.manage", category: "Roles", label: "Create roles and assign them to users" },
+  { key: "roles.manage", category: "Roles", label: "Create roles, add admin users, reset their passwords and pause their access" },
+
+  { key: "security.view", category: "Security", label: "View the admin sign-in log (devices, locations, failed attempts)" },
+
+  { key: "reports.view", category: "Reports", label: "View sales, product, shipping, earnings and visitor reports and heatmaps" },
 ] as const;
 
 export type PermissionKey = (typeof PERMISSION_CATALOG)[number]["key"];

@@ -4,7 +4,7 @@ import { hashPassword } from "../src/shared/auth/password.js";
 import { signAccessToken } from "../src/shared/auth/jwt.js";
 import { ALL_PERMISSION_KEYS } from "../src/modules/roles/permission-catalog.js";
 import { ensureSuperAdminRole } from "../src/modules/roles/role.service.js";
-import { makeExecutor, resetDb, startTestDb, stopTestDb } from "./helpers.js";
+import { makeExecutor, resetDb, startTestDb, stopTestDb, adminSignIn } from "./helpers.js";
 
 const gql = makeExecutor();
 const superAdminToken = signAccessToken({
@@ -31,10 +31,8 @@ async function createAdminUser(email: string) {
 describe("no-lockout fallback", () => {
   it("grants full access to an admin with no custom role assigned", async () => {
     await createAdminUser("fresh-admin@test.com");
-    const login = await gql(
-      `mutation { login(input: { email: "fresh-admin@test.com", password: "secret123" }) { accessToken } }`,
-    );
-    const token = login.data.login.accessToken as string;
+    const adminToken = await adminSignIn(gql, "fresh-admin@test.com", "secret123");
+    const token = adminToken;
 
     const res = await gql(`{ adminOrders(page: 1, pageSize: 5) { total } }`, undefined, {
       authorization: `Bearer ${token}`,
@@ -73,10 +71,8 @@ describe("custom roles", () => {
       "Fulfillment",
     ]);
 
-    const login = await gql(
-      `mutation { login(input: { email: "fulfillment@test.com", password: "secret123" }) { accessToken } }`,
-    );
-    const scopedAuth = { authorization: `Bearer ${login.data.login.accessToken}` };
+    const adminToken = await adminSignIn(gql, "fulfillment@test.com", "secret123");
+    const scopedAuth = { authorization: `Bearer ${adminToken}` };
 
     // Allowed: the role has orders.view.
     const view = await gql(`{ adminOrders(page: 1, pageSize: 5) { total } }`, undefined, scopedAuth);

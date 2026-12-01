@@ -22,7 +22,7 @@ import type { UserDoc } from "./auth.model.js";
 
 type AuthResult = { user: UserDoc; tokens: IssuedTokens };
 
-const AuthPayloadRef = builder.objectRef<AuthResult>("AuthPayload").implement({
+export const AuthPayloadRef = builder.objectRef<AuthResult>("AuthPayload").implement({
   description:
     "Returned by signup/login/refreshToken. Web clients also receive the refresh " +
     "token in an httpOnly cookie; native clients must persist `refreshToken` themselves.",
@@ -31,6 +31,11 @@ const AuthPayloadRef = builder.objectRef<AuthResult>("AuthPayload").implement({
     accessToken: t.string({ resolve: (r) => r.tokens.accessToken }),
     refreshToken: t.string({ resolve: (r) => r.tokens.refreshToken }),
     accessTokenExpiresIn: t.int({ resolve: () => 15 * 60 }),
+    adminSession: t.boolean({
+      description:
+        "True only for a session opened through the admin panel's email OTP (`adminVerifyOtp`). Other sign-ins by an admin get customer-level tokens.",
+      resolve: (r) => r.tokens.adminSession,
+    }),
     refreshTokenExpiresAt: t.field({
       type: "DateTime",
       resolve: (r) => new Date(r.tokens.refreshExpiresAt),

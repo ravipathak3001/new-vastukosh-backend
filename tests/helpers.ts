@@ -61,3 +61,30 @@ export function makeExecutor() {
     return res.body.singleResult as GqlResponse;
   };
 }
+
+/**
+ * Signs in through the admin panel's two steps — password, then the emailed
+ * code (read back from the test email outbox) — and returns the access token.
+ * A plain `login` never carries admin rights.
+ */
+export async function adminSignIn(
+  gql: ReturnType<typeof makeExecutor>,
+  email: string,
+  password: string,
+): Promise<string> {
+  const { EmailOutboxModel } = await import("../src/modules/email/outbox.model.js");
+  const start = await gql(
+    `mutation ($e: String!, $p: String!) { adminLoginStart(email: $e, password: $p) { challengeId } }`,
+    { e: email, p: password },
+  );
+  if (start.errors) throw new Error(start.errors[0]!.message);
+  const mail = await EmailOutboxModel.findOne({ to: email.toLowerCase(), kind: "admin.otp" }).sort({ _id: -1 });
+  const code = /^(\d{6})/.exec(mail?.subject ?? "")?.[1];
+  if (!code) throw new Error("no sign-in code email found");
+  const done = await gql(
+    `mutation ($c: String!, $code: String!) { adminLoginVerify(challengeId: $c, code: $code) { accessToken adminSession } }`,
+    { c: start.data.adminLoginStart.challengeId, code },
+  );
+  if (done.errors) throw new Error(done.errors[0]!.message);
+  return done.data.adminLoginVerify.accessToken as string;
+}

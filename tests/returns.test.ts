@@ -3,7 +3,7 @@ import { ProductModel } from "../src/modules/catalog/product.model.js";
 import { signAccessToken } from "../src/shared/auth/jwt.js";
 import { ALL_PERMISSION_KEYS } from "../src/modules/roles/permission-catalog.js";
 import { syncShipmentStatus } from "../src/modules/shipping/shipping.service.js";
-import { makeExecutor, resetDb, startTestDb, stopTestDb } from "./helpers.js";
+import { makeExecutor, resetDb, startTestDb, stopTestDb, adminSignIn } from "./helpers.js";
 
 const gql = makeExecutor();
 const adminToken = signAccessToken({
@@ -187,10 +187,8 @@ describe("returns permission scoping", () => {
       { u: String(user._id), r: [role.data.createRole.id] },
       adminAuth,
     );
-    const login = await gql(
-      `mutation { login(input: { email: "viewer@test.com", password: "secret123" }) { accessToken } }`,
-    );
-    const scopedAuth = { authorization: `Bearer ${login.data.login.accessToken}` };
+    const adminToken = await adminSignIn(gql, "viewer@test.com", "secret123");
+    const scopedAuth = { authorization: `Bearer ${adminToken}` };
 
     const view = await gql(`{ adminReturns(page: 1, pageSize: 5) { total } }`, undefined, scopedAuth);
     expect(view.errors).toBeUndefined();

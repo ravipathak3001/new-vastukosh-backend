@@ -68,6 +68,37 @@ type AdminExpertPayout {
   payout: ExpertPayout
 }
 
+"""One admin sign-in attempt and the device it came from."""
+type AdminLoginEvent {
+  at: DateTime
+  browser: String
+  city: String
+  country: String
+  device: String
+  deviceId: String
+  email: String
+
+  """
+  password_failed · not_admin · blocked · otp_sent · otp_resent · otp_failed · otp_locked · success
+  """
+  event: String
+  fingerprintHash: String
+
+  """`edge` (hosting geo headers), `timezone` (browser time zone) or empty."""
+  geoSource: String
+  id: ID
+  ip: String
+  language: String
+  newDevice: Boolean
+  os: String
+  platform: String
+  region: String
+  screen: String
+  timezone: String
+  userAgent: String
+  userId: String
+}
+
 type AdminMediaPage {
   items: [MediaAsset!]!
   page: Int!
@@ -95,6 +126,15 @@ enum AdminOrderSort {
   oldest
   total_asc
   total_desc
+}
+
+"""A sign-in (or email change) waiting for the emailed 6-digit code."""
+type AdminOtpChallenge {
+  challengeId: String
+
+  """Where the code went, partly hidden, e.g. ad••••@gmail.com."""
+  emailHint: String
+  expiresAt: DateTime
 }
 
 input AdminProductFilterInput {
@@ -191,6 +231,11 @@ Returned by signup/login/refreshToken. Web clients also receive the refresh toke
 type AuthPayload {
   accessToken: String
   accessTokenExpiresIn: Int
+
+  """
+  True only for a session opened through the admin panel's email OTP (`adminVerifyOtp`). Other sign-ins by an admin get customer-level tokens.
+  """
+  adminSession: Boolean
   refreshToken: String
   refreshTokenExpiresAt: DateTime
   user: User
@@ -408,6 +453,14 @@ type ContactSubmission {
   phone: String
   status: ContactStatus
   subject: String
+}
+
+input CreateAdminUserInput {
+  email: String!
+  name: String!
+  password: String!
+  phone: String
+  roleIds: [ID!]!
 }
 
 input CreateBookingInput {
@@ -1071,6 +1124,21 @@ input LocalizedStringInput {
   hi: String!
 }
 
+"""
+Browser traits the admin panel reports with each sign-in, for the sign-in log and new-device alerts.
+"""
+input LoginFingerprintInput {
+  cores: Int
+  deviceId: String
+  hash: String
+  language: String
+  memoryGb: Float
+  platform: String
+  screen: String
+  timezone: String
+  touch: Boolean
+}
+
 input LoginInput {
   anonId: String
   email: String!
@@ -1361,6 +1429,17 @@ type Mutation {
   addAddress(input: AddressInput!): User
   addToCart(anonId: String, productSlug: String!, qty: Int): Cart
   adjustExpertWallet(amount: Float!, id: ID!, note: String!): Expert
+  adminLoginResend(challengeId: String!): AdminOtpChallenge
+
+  """
+  Admin panel step 1: email + password. Emails a 6-digit code; finish with `adminLoginVerify`.
+  """
+  adminLoginStart(email: String!, fingerprint: LoginFingerprintInput, password: String!): AdminOtpChallenge
+
+  """
+  Admin panel step 2: the emailed code. Returns tokens whose session carries admin rights. No refresh cookie is set — keep `refreshToken` yourself.
+  """
+  adminLoginVerify(challengeId: String!, code: String!, fingerprint: LoginFingerprintInput): AuthPayload
   advanceOrderStatus(note: String, orderNo: String!, status: OrderStatus!): Order
   applyAsExpert(input: ExpertProfileInput!): Expert
   applyPromo(anonId: String, code: String!): Cart
@@ -1373,9 +1452,16 @@ type Mutation {
   cancelOrder(anonId: String, orderNo: String!): Order
   cancelReturn(returnNo: String!): Return
   cancelShipment(note: String, orderNo: String!): Order
+
+  """
+  Needs the current password. Pass this session's `refreshToken` to stay signed in here; every other session is signed out.
+  """
+  changeMyPassword(currentPassword: String!, newPassword: String!, refreshToken: String): User
   clearPromo(anonId: String): Cart
   completeBooking(id: ID!, recordingUrl: String): ConsultationBooking
   confirmBooking(id: ID!, note: String): ConsultationBooking
+  confirmMyEmailChange(challengeId: String!, code: String!): User
+  createAdminUser(input: CreateAdminUserInput!): User
   createBooking(input: CreateBookingInput!): BookingCheckout
   createRole(input: AdminRoleInput!): AdminRole
   deleteCollection(slug: String!): Boolean
@@ -1410,9 +1496,13 @@ type Mutation {
   removeAddress(addressId: ID!): User
   removeAvatar: User
   removeFromCart(anonId: String, productSlug: String!): Cart
+
+  """Emails a code to the new address; finish with `confirmMyEmailChange`."""
+  requestMyEmailChange(newEmail: String!, password: String!): AdminOtpChallenge
   requestPasswordReset(email: String!): Boolean
   requestPayout(amount: Float!): ExpertPayout
   requestReturn(items: [ReturnItemInput!]!, orderNo: String!): Return
+  resendMyEmailChangeCode(challengeId: String!): AdminOtpChallenge
   resendVerificationEmail: Boolean
   resetPassword(newPassword: String!, token: String!): Boolean
   respondToBookingReschedule(accept: Boolean!, bookingNo: String!, token: String): ConsultationBooking
@@ -1421,6 +1511,12 @@ type Mutation {
   resumeBookingPayment(bookingNo: String!, token: String): BookingCheckout
   schedulePickup(orderNo: String!): Order
   scheduleReturnPickup(returnNo: String!): Return
+
+  """Pause (and sign out) or restore an admin's access. Nothing is deleted."""
+  setAdminUserDisabled(disabled: Boolean!, userId: ID!): User
+
+  """Sets a new password for another admin and signs them out everywhere."""
+  setAdminUserPassword(password: String!, userId: ID!): User
   setBirthDetails(date: String!, place: String, rashiSlug: String, time: String): User
   setCartItemQty(anonId: String, productSlug: String!, qty: Int!): Cart
   setExpertCommission(commissionPct: Float, id: ID!): Expert
@@ -1443,6 +1539,7 @@ type Mutation {
   setMuhurtaEventPrice(key: String!, price: Int): MuhurtaAdminEvent
   setMyAvailability(daysOff: [String!]!, windows: [ExpertAvailabilityWindowInput!]!): Expert
   setUserRoles(roles: [Role!]!, userId: ID!): User
+  signOutAdminUser(userId: ID!): Boolean
   signup(input: SignupInput!): AuthPayload
   startDelivery(orderNo: String!): Order
 
@@ -1455,11 +1552,13 @@ type Mutation {
   subscribeNewsletter(email: String!, source: String): MutationOk
   unsubscribeNewsletter(email: String!, token: String!): MutationOk
   updateAddress(addressId: ID!, input: AddressInput!): User
+  updateAdminUser(name: String, phone: String, userId: ID!): User
   updateAnnouncementBar(input: AnnouncementInput!): Announcement
   updateBookingStatus(id: ID!, status: BookingStatus!): ConsultationBooking
   updateContactStatus(id: ID!, status: ContactStatus!): ContactSubmission
   updateMarketplaceSettings(commissionPct: Float, minPayout: Float): MarketplaceSettings
   updateMediaAsset(id: ID!, input: UpdateMediaAssetInput!): MediaAsset!
+  updateMyAdminProfile(name: String, phone: String): User
   updateMyExpertKyc(input: ExpertKycInput!): Expert
   updateMyExpertProfile(input: ExpertProfileInput!): Expert
   updateProfile(localePref: String, name: String, phone: String): User
@@ -2074,6 +2173,7 @@ enum PromoKind {
 }
 
 type Query {
+  adminAccounts: [User!]
   adminBooking(id: ID!): ConsultationBooking
   adminBookings(filter: AdminBookingFilter, page: Int, pageSize: Int): AdminBookingPage
   adminCollections: [Collection!]
@@ -2091,6 +2191,11 @@ type Query {
   adminExperts(search: String, status: ExpertStatus): [Expert!]
   adminFaqs: [Faq!]
   adminLegalDocs: [LegalDoc!]
+
+  """
+  The admin sign-in log, newest first. Page with `before` (the last row's `at`).
+  """
+  adminLoginEvents(before: DateTime, email: String, events: [String!], limit: Int, userId: ID): [AdminLoginEvent!]
   adminMedia(folder: MediaFolder, kind: MediaKind, page: Int, pageSize: Int, search: String): AdminMediaPage!
   adminMediaAsset(id: ID!): MediaAsset
   adminMediaSettings: MediaSettings!
@@ -2133,6 +2238,28 @@ type Query {
   dailyMantras: [DailyMantra!]
   dailyVastuTip: DailyVastuTip
   dailyVerse: DailyVerse
+
+  """
+  What the business earns: shop after refunds, platform share of bookings, muhurat sales, expert earnings and payouts.
+  """
+  earningsReport(
+    """yyyy-mm-dd (IST), inclusive"""
+    from: String!
+
+    """yyyy-mm-dd (IST), inclusive"""
+    to: String!
+  ): JSON
+
+  """
+  Most viewed, clicked and added-to-cart products; time on page and scroll depth per page.
+  """
+  engagementReport(
+    """yyyy-mm-dd (IST), inclusive"""
+    from: String!
+
+    """yyyy-mm-dd (IST), inclusive"""
+    to: String!
+  ): JSON
   expert(slug: String!): Expert
   expertReviews(limit: Int, slug: String!): [ExpertReview!]
   expertSlots(date: String!, kind: String!, serviceKey: String!, slug: String!): [String!]
@@ -2144,6 +2271,26 @@ type Query {
   Kundali matching (Ashtakoota Guna Milan, out of 36) for a bride and groom from their birth details.
   """
   gunaMilan(bride: MilanBirthInput!, groom: MilanBirthInput!): GunaMilan
+
+  """
+  Click heatmap for one page (path without the /en or /hi prefix) and device class.
+  """
+  heatmap(
+    """desktop · mobile · tablet"""
+    device: String!
+    from: String!
+    path: String!
+    to: String!
+  ): JSON
+
+  """Pages that have click data, with click counts per device class."""
+  heatmapPages(
+    """yyyy-mm-dd (IST), inclusive"""
+    from: String!
+
+    """yyyy-mm-dd (IST), inclusive"""
+    to: String!
+  ): JSON
 
   """
   Compute a birth chart and its current Mahādaśā, work out which grahas (and their gemstones) are functionally benefic for the Lagna vs. functionally malefic, and flag when the Mahādaśā lord itself is functionally malefic — in which case an astrologer consultation is recommended over a gemstone match.
@@ -2187,6 +2334,7 @@ type Query {
   Auspicious windows for an event at a place over a date range, personalised by birth nakshatra (Tara bala) and Moon sign (Chandra bala) — the person's, the child's, or both bride's and groom's for Vivah.
   """
   muhurtaSearch(input: MuhurtaSearchInput!): MuhurtaSearch
+  myAdminLoginEvents(limit: Int): [AdminLoginEvent!]
   myBookings: [ConsultationBooking!]
   myExpertBookings(scope: ExpertBookingScope!): [ConsultationBooking!]
   myExpertDashboard: ExpertDashboard
@@ -2275,19 +2423,63 @@ type Query {
   poojaService(slug: String!): PoojaService
   poojaServices: [PoojaService!]
   product(slug: String!): Product
+
+  """
+  Per product: units, revenue, orders, views, clicks, add-to-carts, conversion, stock.
+  """
+  productReport(
+    """yyyy-mm-dd (IST), inclusive"""
+    from: String!
+
+    """yyyy-mm-dd (IST), inclusive"""
+    to: String!
+  ): JSON
   products(filter: ProductFilterInput, limit: Int, offset: Int, sort: ProductSort): ProductPage
   rashi(slug: String!): Rashi
   rashis: [Rashi!]
   redirects: [Redirect!]
   relatedProducts(limit: Int, slug: String!): [Product!]
   returnEligibility(orderNo: String!): ReturnEligibility
+
+  """
+  Revenue, orders, AOV, refunds, payment methods, states, categories, promo codes, new vs returning customers.
+  """
+  salesReport(
+    """yyyy-mm-dd (IST), inclusive"""
+    from: String!
+
+    """yyyy-mm-dd (IST), inclusive"""
+    to: String!
+  ): JSON
   seoForPath(path: String!): ResolvedSeo
+
+  """
+  Fulfilment: shipped/delivered/awaiting/delayed, couriers, carrier statuses, days to ship and deliver, destinations, RTO, returns.
+  """
+  shippingReport(
+    """yyyy-mm-dd (IST), inclusive"""
+    from: String!
+
+    """yyyy-mm-dd (IST), inclusive"""
+    to: String!
+  ): JSON
   siteSettings: SiteSettings
   sitemapEntries(baseUrl: String): [SitemapEntry!]
   stone(slug: String!): Stone
   stones(filter: StoneFilterInput): [Stone!]
   testimonials(featuredOnly: Boolean): [Testimonial!]
   vastuTips: [DailyVastuTip!]
+
+  """
+  Visitors, sessions, bounce, time on page, countries/states/cities, devices, browsers, OS, languages, referrers, campaigns, pages.
+  """
+  visitorReport(
+    """yyyy-mm-dd (IST), inclusive"""
+    from: String!
+
+    """yyyy-mm-dd (IST), inclusive"""
+    to: String!
+  ): JSON
 }
 
 type Rashi {
@@ -2575,6 +2767,7 @@ input UpdateMediaAssetInput {
 
 type User {
   addresses: [Address!]
+  adminDisabled: Boolean
   avatarUrl: String
   birthDetails: BirthDetails
   bookingCount: Int
@@ -2584,6 +2777,7 @@ type User {
   emailVerified: Boolean
   id: ID
   karmaPoints: Int
+  lastAdminLoginAt: DateTime
   localePref: String
   name: String
   orderCount: Int

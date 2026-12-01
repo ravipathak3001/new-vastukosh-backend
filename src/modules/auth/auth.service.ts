@@ -37,19 +37,34 @@ export type IssuedTokens = {
   refreshToken: string;
   /** epoch ms when the refresh token expires — handy for native clients */
   refreshExpiresAt: number;
+  /** True when this session carries admin rights (OTP-verified admin panel sign-in). */
+  adminSession: boolean;
 };
 
 export type SessionMeta = { userAgent?: string; ip?: string };
 
-async function issueTokens(
+/**
+ * Admin rights travel only with an OTP-verified admin session (`adminMfa`):
+ * anywhere else an admin signs in, the token is customer-level, so a leaked
+ * password alone never opens the admin API.
+ */
+async function tokenClaims(user: UserDoc, adminMfa: boolean) {
+  const admin = adminMfa && user.roles.includes("admin") && !user.adminDisabledAt;
+  return {
+    roles: (admin ? user.roles : user.roles.filter((r) => r !== "admin")) as Role[],
+    permissions: admin ? await computeUserPermissions(user) : [],
+  };
+}
+
+export async function issueTokens(
   user: UserDoc,
   familyId: string,
   meta: SessionMeta,
+  adminMfa = false,
 ): Promise<IssuedTokens> {
   const accessToken = signAccessToken({
     sub: String(user._id),
-    roles: user.roles as Role[],
-    permissions: await computeUserPermissions(user),
+    ...(await tokenClaims(user, adminMfa)),
   });
   const { token, tokenHash } = generateRefreshToken();
   const expiresAt = new Date(Date.now() + ttlToMs(env.REFRESH_TTL));
@@ -60,8 +75,9 @@ async function issueTokens(
     userAgent: meta.userAgent ?? "",
     ip: meta.ip ?? "",
     expiresAt,
+    adminMfa,
   });
-  return { accessToken, refreshToken: token, refreshExpiresAt: expiresAt.getTime() };
+  return { accessToken, refreshToken: token, refreshExpiresAt: expiresAt.getTime(), adminSession: adminMfa && (await tokenClaims(user, true)).roles.includes("admin") };
 }
 
 export async function signup(
@@ -264,7 +280,7 @@ export async function rotateRefreshToken(
   const user = await UserModel.findById(record.userId);
   if (!user) throw unauthenticated("Invalid session");
 
-  const tokens = await issueTokens(user, record.familyId, meta);
+  const tokens = await issueTokens(user, record.familyId, meta, Boolean(record.adminMfa));
   record.revokedAt = new Date();
   record.replacedByHash = hashRefreshToken(tokens.refreshToken);
   await record.save();

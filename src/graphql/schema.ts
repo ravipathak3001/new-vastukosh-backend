@@ -25,6 +25,8 @@ import { registerMarketingAdminModule } from "../modules/marketing/marketing.adm
 import { registerPanchangModule } from "../modules/panchang/panchang.schema.js";
 import { registerMilanModule } from "../modules/milan/milan.schema.js";
 import { registerMuhurtaModule } from "../modules/muhurta/muhurta.schema.js";
+import { registerSecurityModule } from "../modules/security/security.schema.js";
+import { registerReportsModule } from "../modules/analytics/reports.schema.js";
 import { registerKundaliModule } from "../modules/kundali/kundali.schema.js";
 import { registerDailyModule } from "../modules/daily/daily.schema.js";
 import { registerDailyAdminModule } from "../modules/daily/daily.admin.schema.js";
@@ -64,6 +66,8 @@ export function buildSchema() {
   registerMarketingAdminModule();
   registerPanchangModule();
   registerMuhurtaModule();
+  registerSecurityModule();
+  registerReportsModule();
   registerMilanModule();
   registerKundaliModule();
   registerDailyModule();
